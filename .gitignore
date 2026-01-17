@@ -1,0 +1,17 @@
+# Ignorer les dossiers de build
+Debug/
+Release/
+
+# Ignorer les fichiers temporaires et settings locaux
+.settings/
+.metadata/
+*.elf
+*.bin
+*.hex
+*.o
+*.d
+*.su
+
+# Ignorer les fichiers système
+.DS_Store
+Thumbs.db
