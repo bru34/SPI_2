@@ -224,7 +224,6 @@ void MicrosteppingMotor_Example_01(void)
 	// BSP_LED_On(LED2);
 }
 
-
 void MicrosteppingMotor_Example_02(void)
 {
 #define MPR_1     4			  //!< Motor Movements Per Revolution 1st option
@@ -267,7 +266,7 @@ void MicrosteppingMotor_Example_02(void)
 #endif
 
 	/****************************************************************************/
-	for(Speed = 100; Speed<25000; Speed *= 1.1)
+	for(Speed = 100; Speed<250000; Speed *= 1.1)
 	{
 		for (device = L6470_ID(0); device <= L6470_ID(L6470DAISYCHAINSIZE-1); device++)
 		{
@@ -384,14 +383,258 @@ void MicrosteppingMotor_Example_03(void)
 }
 
 /**
- * @}
- */ /* End of ExampleExportedFunctions */
+  * @brief  DÃ©mo : Vitesse Maximale avec passage automatique en Full Step
+  * Compatible avec les cartes X-NUCLEO-IHM02A1
+  */
+void Demo_MaxSpeed_FullStep(void)
+{
+  // 1. CIBLE : 200 000 est proche de la limite absolue du chip L6470 (~250k)
+  // Si le moteur dÃ©croche (sifflement aigu), c'est que ton 12V ne suffit pas.
+  // Baisse alors Ã  150 000.
+  uint32_t MyTargetSpeed = 250000;
 
-/**
- * @brief  This function return the ADC conversion result about the ST1S14 PGOOD.
- * @retval PGOOD The number into the range [0, 4095] as [0, 3.3]V.
- * @note   It will just return 0 if USE_ST1S14_PGOOD is not defined.
- */
+  uint32_t MyAcc = 2000; // AccÃ©lÃ©ration trÃ¨s vive
+  uint32_t MyDec = 2000;
+
+  StepperMotorBoardHandle_t *StepperMotorBoardHandle;
+  MotorParameterData_t *MotorParameterDataGlobal, *MotorParameterDataSingle;
+  uint8_t deviceId = 0;
+
+  StepperMotorBoardHandle = BSP_GetExpansionBoardHandle(EXPBRD_ID(0));
+  MotorParameterDataGlobal = GetMotorParameterInitData();
+  MotorParameterDataSingle = MotorParameterDataGlobal + (0 * L6470DAISYCHAINSIZE);
+
+  // --- CONFIGURATION ---
+  MotorParameterDataSingle->motorvoltage = 12.0;
+  MotorParameterDataSingle->fullstepsperrevolution = 200;
+  MotorParameterDataSingle->phasecurrent = 1.0;
+  MotorParameterDataSingle->phasevoltage = 2.5;
+
+  MotorParameterDataSingle->speed = 0.0;
+  MotorParameterDataSingle->acc = MyAcc;
+  MotorParameterDataSingle->dec = MyDec;
+  MotorParameterDataSingle->minspeed = 0.0;
+
+  // On met une valeur haute ici pour la structure...
+  MotorParameterDataSingle->maxspeed = 1000000.0;
+
+  // TURBO : Passage en Full Step trÃ¨s tÃ´t (dÃ¨s 3 tours/sec)
+  MotorParameterDataSingle->fsspd = 15000.0;
+
+  // PATATE : Tensions au max (Vital pour compenser le 12V)
+  MotorParameterDataSingle->kvalhold = 15.0;
+  MotorParameterDataSingle->kvalrun = 128.0; // On demande >100% pour saturer
+  MotorParameterDataSingle->kvalacc = 128.0;
+  MotorParameterDataSingle->kvaldec = 128.0;
+
+  MotorParameterDataSingle->step_sel = 4;
+
+  MotorParameterDataSingle->alarmen = L6470_OVERCURRENT | L6470_THERMAL_SHUTDOWN;
+
+  StepperMotorBoardHandle->Config(MotorParameterDataSingle);
+
+  // --- FORCE BRUTE : On Ã©crase le registre MAX_SPEED manuellement ---
+  // 0x1AF est l'adresse du registre MAX_SPEED sur le L6470 (parfois 0x07 selon doc)
+  // L'ID utilisÃ© par la lib est L6470_MAX_SPEED_ID
+  // La valeur 0x3FF (1023) est le maximum possible sur 10 bits.
+  StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SetParam(deviceId, L6470_MAX_SPEED_ID, 0x3FF);
+
+  while(1)
+  {
+    // Run
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->Run(deviceId, L6470_DIR_FWD_ID, MyTargetSpeed);
+
+    // Attente (temps d'accÃ©lÃ©ration + temps de rotation)
+    HAL_Delay(25000);
+
+    // Stop
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SoftStop(deviceId);
+
+    // Attente arrÃªt (Lecture registre STATUS, bit BUSY)
+    uint16_t status;
+    do
+    {
+        status = StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->GetStatus(deviceId);
+        HAL_Delay(1);
+    }
+    while ((status & 0x0002) == 0);
+
+    HAL_Delay(1000);
+  }
+}
+
+void Demo_Smooth_To_Fast(void)
+{
+  /* --- REGLAGES --- */
+  // On dÃ©marre trÃ¨s fin (1/128 de pas !)
+  // C'est le maximum de prÃ©cision du L6470.
+  // Code registre pour 1/128 = 7 (STEP_SEL_1_128)
+  uint8_t  MicroStepMode = 7;
+
+  // Vitesse cible (Haute vitesse)
+  uint32_t TargetSpeed = 100000;
+
+  // Seuil de transition :
+  // En dessous de 10 000 pas/s : on est en 1/128 (Hyper fluide)
+  // Au dessus : on passe en Full Step (Mode "Brut" pour la vitesse)
+  float SwitchThreshold = 10000.0;
+
+  /* --- INIT --- */
+  StepperMotorBoardHandle_t *StepperMotorBoardHandle = BSP_GetExpansionBoardHandle(EXPBRD_ID(0));
+  MotorParameterData_t *MotorParameterDataGlobal = GetMotorParameterInitData();
+  MotorParameterData_t *MotorParameterDataSingle = MotorParameterDataGlobal + (0 * L6470DAISYCHAINSIZE);
+  uint8_t deviceId = 0;
+
+  // Reset Hardware
+  StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->ResetDevice(deviceId);
+  HAL_Delay(100);
+
+  /* --- CONFIGURATION --- */
+  MotorParameterDataSingle->motorvoltage = 12.0;
+  MotorParameterDataSingle->fullstepsperrevolution = 200;
+  MotorParameterDataSingle->phasecurrent = 1.0;
+  MotorParameterDataSingle->phasevoltage = 2.5;
+
+  MotorParameterDataSingle->speed = 0.0;
+  // AccÃ©lÃ©ration douce pour profiter du microstepping
+  MotorParameterDataSingle->acc = 1000;
+  MotorParameterDataSingle->dec = 1000;
+  MotorParameterDataSingle->minspeed = 0.0;
+  MotorParameterDataSingle->maxspeed = 100000.0;
+
+  // LE SECRET EST ICI :
+  MotorParameterDataSingle->fsspd = SwitchThreshold;
+  MotorParameterDataSingle->step_sel = MicroStepMode; // 1/128e de pas
+
+  // On compense la perte de couple du 1/128 par plus de tension
+  MotorParameterDataSingle->kvalhold = 10.0;
+  MotorParameterDataSingle->kvalrun = 120.0;
+  MotorParameterDataSingle->kvalacc = 120.0;
+  MotorParameterDataSingle->kvaldec = 120.0;
+
+  MotorParameterDataSingle->ocdth = 15; // Max courant
+  MotorParameterDataSingle->alarmen = L6470_OVERCURRENT | L6470_THERMAL_SHUTDOWN;
+
+  StepperMotorBoardHandle->Config(MotorParameterDataSingle);
+
+  while(1)
+  {
+    // On lance le mouvement
+    // Le driver va gÃ©rer tout seul :
+    // 0 -> 10000 (en 1/128e de pas, ultra doux)
+    // 10000 -> 80000 (en Full Step, puissant)
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->Run(deviceId, L6470_DIR_FWD_ID, TargetSpeed);
+
+    HAL_Delay(8000);
+
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SoftStop(deviceId);
+
+    // Attente arrÃªt
+    uint16_t status;
+    do {
+        status = StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->GetStatus(deviceId);
+        HAL_Delay(1);
+    } while ((status & 0x0002) == 0);
+
+    HAL_Delay(2000);
+  }
+}
+
+
+void Demo_GearBox_Acceleration(void)
+{
+  /* --- CONFIGURATION DES RAPPORTS --- */
+  uint32_t Speed_Gear1 = 10000;
+  uint8_t  Kval_Gear1  = 70;
+
+  uint32_t Speed_Gear2 = 40000;
+  uint8_t  Kval_Gear2  = 120;
+
+  uint32_t Speed_Gear3 = 250000;
+  uint8_t  Kval_Gear3  = 255;
+
+  /* --- INIT --- */
+  StepperMotorBoardHandle_t *StepperMotorBoardHandle;
+  MotorParameterData_t *MotorParameterDataGlobal, *MotorParameterDataSingle;
+  uint8_t deviceId = 0;
+
+  StepperMotorBoardHandle = BSP_GetExpansionBoardHandle(EXPBRD_ID(0));
+  MotorParameterDataGlobal = GetMotorParameterInitData();
+  MotorParameterDataSingle = MotorParameterDataGlobal + (0 * L6470DAISYCHAINSIZE);
+
+  // Reset
+  StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->ResetDevice(deviceId);
+  HAL_Delay(100);
+
+  /* --- CONFIGURATION --- */
+  MotorParameterDataSingle->motorvoltage = 12.0;
+  MotorParameterDataSingle->fullstepsperrevolution = 200;
+  MotorParameterDataSingle->phasecurrent = 1.0;
+  MotorParameterDataSingle->phasevoltage = 2.5;
+
+  MotorParameterDataSingle->speed = 0.0;
+  MotorParameterDataSingle->acc = 1500;
+  MotorParameterDataSingle->dec = 1500;
+  MotorParameterDataSingle->minspeed = 0.0;
+  MotorParameterDataSingle->maxspeed = 1000000.0;
+
+  MotorParameterDataSingle->fsspd = 45000.0; // Pas de Turbo auto
+
+  MotorParameterDataSingle->kvalhold = 10.0;
+  MotorParameterDataSingle->kvalrun = Kval_Gear1;
+  MotorParameterDataSingle->kvalacc = Kval_Gear1;
+  MotorParameterDataSingle->kvaldec = Kval_Gear1;
+
+  MotorParameterDataSingle->step_sel = 4; // 1/16 step
+
+  // CORRECTION 1 & 2 : Syntaxe OCD (Over Current)
+  // On utilise 'ocdth' (sans underscore)
+  // On utilise la valeur brute 8 (qui vaut 3375mA) ou 10 (4125mA) pour Ãªtre tranquille
+  MotorParameterDataSingle->ocdth = 8;
+
+  MotorParameterDataSingle->alarmen = L6470_OVERCURRENT | L6470_THERMAL_SHUTDOWN;
+
+  StepperMotorBoardHandle->Config(MotorParameterDataSingle);
+
+  while(1)
+  {
+    /* === VITESSE 1 === */
+    // Utilisation des IDs standard L6470_KVAL_...
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SetParam(deviceId, L6470_KVAL_RUN_ID, Kval_Gear1);
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SetParam(deviceId, L6470_KVAL_ACC_ID, Kval_Gear1);
+
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->Run(deviceId, L6470_DIR_FWD_ID, Speed_Gear1);
+    HAL_Delay(3000);
+
+    /* === VITESSE 2 === */
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SetParam(deviceId, L6470_KVAL_RUN_ID, Kval_Gear2);
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SetParam(deviceId, L6470_KVAL_ACC_ID, Kval_Gear2);
+
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->Run(deviceId, L6470_DIR_FWD_ID, Speed_Gear2);
+    HAL_Delay(3000);
+
+    /* === VITESSE 3 === */
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SetParam(deviceId, L6470_KVAL_RUN_ID, Kval_Gear3);
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SetParam(deviceId, L6470_KVAL_ACC_ID, Kval_Gear3);
+
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->Run(deviceId, L6470_DIR_FWD_ID, Speed_Gear3);
+    HAL_Delay(5000);
+
+    /* === ARRET === */
+    StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->SoftStop(deviceId);
+
+    uint16_t status;
+    do
+    {
+        status = StepperMotorBoardHandle->StepperMotorDriverHandle[deviceId]->Command->GetStatus(deviceId);
+        HAL_Delay(1);
+    }
+    while ((status & 0x0002) == 0);
+
+    HAL_Delay(2000);
+  }
+}
+
 uint16_t BSP_ST1S14_PGOOD(void)
 {
 #ifdef USE_ST1S14_PGOOD

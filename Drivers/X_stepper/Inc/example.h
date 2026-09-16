@@ -61,7 +61,11 @@
 void MicrosteppingMotor_Example_01(void);
 void MicrosteppingMotor_Example_02(void);
 void MicrosteppingMotor_Example_03(void);
-/**
+void Demo_MaxSpeed_FullStep(void);
+void Demo_Smooth_To_Fast(void);
+void Demo_GearBox_Acceleration(void);
+
+
   * @}
   */ /* End of ExampleExportedFunctions */
 

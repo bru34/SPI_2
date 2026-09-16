@@ -416,7 +416,10 @@ void StartDefaultTask(void *argument)
 
 	while(1)
 	{
-		MicrosteppingMotor_Example_02();
+		MicrosteppingMotor_Example_01();
+		Demo_MaxSpeed_FullStep();
+		Demo_GearBox_Acceleration();
+		Demo_Smooth_To_Fast();
 	}
 
 	for(;;)
